@@ -143,11 +143,68 @@ try:
 except Exception:
     pass
 if screenshot and shot_path:
+    # 默认整屏截图是"Figma 编辑器视口"（左侧图层树 + 右侧属性面板 + 工具条，
+    # 且缩放随用户操作变化，节点常常只占很小一块），对设计审计基本没用。
+    # 这里做的两件事：
+    #   ① 【可靠】先缩放到选中节点（Shift+2 = Zoom to selection）——节点从 4% 变成占满画布；
+    #   ② 【尽力而为】把截图 clip 到画布元素区域，希望顺带裁掉编辑器浮层。
+    #      ⚠️ 实测不稳定：同一个节点两次可能一次裁掉、一次仍带左右面板
+    #      （Figma 面板是覆盖在画布上的 DOM，canvas 的 boundingRect 随布局时机变化）。
+    #      所以**不要**把这个 PNG 当作像素级审计依据：那请用
+    #      dsh-design-to-code 的 figma_render_static 产出的确定性基准图（无浮层、精确尺寸）。
+    #      这里失败一律退回整屏截图，并把原因/裁剪矩形写进 screenshot_meta（不静默）。
+    shot_meta = {}
     try:
-        capture_screenshot(shot_path, max_dim=1800)
+        # 截图前压掉 Figma 自己的浮层与滚动条：toast（"Loading comments…"）、
+        # 右侧滚动条、缩放百分比气泡等，都会污染设计图。只注入展示层样式，不动画布内容。
+        try:
+            js("""(() => {
+              const css = '[class*=toast],[class*=Toast],[class*=notification]{display:none!important}'
+                        + 'html,body{overflow:hidden!important}'
+                        + '::-webkit-scrollbar{display:none!important}';
+              const el = document.createElement('style');
+              el.setAttribute('data-dsh-shot', '1');
+              el.textContent = css;
+              document.head.appendChild(el);
+              return 1;
+            })()""")
+        except Exception:
+            pass
+        try:
+            press_key("2", modifiers=8)   # Shift+2 = Zoom to selection
+            time.sleep(1.8)
+        except Exception as e:
+            shot_meta["zoom_error"] = str(e)
+
+        rect_raw = js("""(() => {
+          const cs = Array.from(document.querySelectorAll('canvas'));
+          if (!cs.length) return null;
+          const best = cs.map(c => ({c, r: c.getBoundingClientRect()}))
+                         .sort((a, b) => b.r.width * b.r.height - a.r.width * a.r.height)[0];
+          const r = best.r;
+          if (!r || r.width < 80 || r.height < 80) return null;
+          return JSON.stringify({x: Math.round(r.left), y: Math.round(r.top),
+                                 width: Math.round(r.width), height: Math.round(r.height)});
+        })()""")
+        clip = json.loads(rect_raw) if rect_raw else None
+        if clip:
+            clip["scale"] = 2   # 2x：1px 描边、12px 字号也看得清
+            shot = cdp("Page.captureScreenshot", session_id=sid, format="png",
+                       clip=clip, captureBeyondViewport=False)
+            shot_meta["clip"] = clip
+        else:
+            shot = cdp("Page.captureScreenshot", session_id=sid, format="png")
+            shot_meta["clip"] = None
+        open(shot_path, "wb").write(base64.b64decode(shot["data"]))
         result["screenshot"] = shot_path
+        result["screenshot_meta"] = shot_meta
     except Exception as e:
-        result["screenshot_error"] = str(e)
+        try:
+            capture_screenshot(shot_path, max_dim=1800)
+            result["screenshot"] = shot_path
+            result["screenshot_fallback"] = "整屏截图（裁画布失败：%s）" % e
+        except Exception as e2:
+            result["screenshot_error"] = "%s / fallback: %s" % (e, e2)
 print(json.dumps(result))
 `
 
