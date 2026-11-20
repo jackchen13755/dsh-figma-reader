@@ -44,7 +44,7 @@ function rgba(paints?: KiwiNode['fillPaints']): string | null {
   for (const p of paints) {
     if (p.type === 'SOLID' && p.visible !== false && p.color) {
       const c = p.color
-      const a = p.opacity ?? c.a ?? 1
+      const a = (p.opacity ?? 1) * (c.a ?? 1)
       return `rgba(${Math.round((c.r ?? 0) * 255)},${Math.round((c.g ?? 0) * 255)},${Math.round((c.b ?? 0) * 255)},${a})`
     }
   }
