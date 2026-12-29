@@ -59,6 +59,18 @@ function textBlock(text: string): { type: 'text'; text: string } {
   return { type: 'text', text }
 }
 
+function localCaptureSummary(
+  dataPath: string,
+  dec: { messageType: string; nodeCount: number; mdPath: string; jsonPath: string },
+): string[] {
+  return [
+    `- 数据来源：浏览器下载帧（${dataPath}）`,
+    `- 消息类型：${dec.messageType}，子树节点数：${dec.nodeCount}`,
+    `- 报告：${dec.mdPath}`,
+    `- JSON：${dec.jsonPath}`,
+  ]
+}
+
 /** 从 Figma URL 或直接参数中解析 fileKey 与 nodeId。 */
 function resolveTarget(url?: string, fileKey?: string, nodeId?: string): { fileKey: string; nodeId: string } {
   if (fileKey && nodeId) return { fileKey, nodeId }
@@ -336,31 +348,35 @@ export function apply(ctx: Context, config: Config = {}): void {
       await mkdir(outDir, { recursive: true })
       const localDir = resolve(args.local_capture_dir || localCaptureDir)
 
-      // 0) 优先使用浏览器下载帧
+      // 0) 优先使用浏览器下载帧（零 token）
       const local = await findLocalCapture(localDir, fileKey)
+      let localError: string | null = null
       if (local) {
         try {
-          const dec = decodeFrameAndBuildReport(local.dataPath, fileKey, nodeId, outDir, '浏览器下载帧（本地文件）')
-          const lines = [
+          const dec = decodeFrameAndBuildReport(local.dataPath, fileKey, nodeId, outDir, '浏览器下载帧（本地文件）', local.schemaPath)
+          return [
             `✅ 已通过浏览器下载文件读取 Figma 节点：${nodeId}`,
-            `- 数据来源：浏览器下载帧（${local.dataPath}）`,
-            `- 消息类型：${dec.messageType}，子树节点数：${dec.nodeCount}`,
-            `- 报告：${dec.mdPath}`,
-            `- JSON：${dec.jsonPath}`,
+            ...localCaptureSummary(local.dataPath, dec),
+            ...(dec.truncated ? ['- 注意：捕获帧尾部被截断，已按解出的节点生成报告'] : []),
             ...((args.render ?? renderDefault) ? ['- PNG：本地文件模式不提供 PNG；如需 PNG 请用 API 模式'] : []),
             '',
             '--- 报告摘要 ---',
             '',
             await readFile(dec.mdPath, 'utf8'),
-          ]
-          return lines.join('\n')
-        } catch {
-          // 下载帧缺失/无法解码时回退到 API 模式
+          ].join('\n')
+        } catch (err) {
+          localError = err instanceof Error ? err.message : String(err)
+          // 下载帧无法解码时回退到 API 模式；若没有 token，下面会把真实解码错误报出来
         }
       }
 
       const tk = args.token || token
-      if (!tk) throw new Error('缺少 Figma token：请在工具参数 token、插件配置 token 或环境变量 FIGMA_TOKEN 中提供')
+      if (!tk) {
+        if (localError && local) {
+          throw new Error(`浏览器下载帧解码失败（${local.dataPath}）：${localError}\n且未配置 FIGMA_TOKEN，无法回退 Figma REST API`)
+        }
+        throw new Error('缺少 Figma token：请在工具参数 token、插件配置 token 或环境变量 FIGMA_TOKEN 中提供')
+      }
       const cacheDir = join(outDir, 'figma_cache')
       const cacheFile = join(cacheDir, `${fileKey}.json`)
 
@@ -464,26 +480,25 @@ export function apply(ctx: Context, config: Config = {}): void {
       await mkdir(outDir, { recursive: true })
       const localDir = resolve(args.local_capture_dir || config.localCaptureDir || join(homedir(), 'Downloads', 'figma_ws'))
 
-      // 0) 优先使用浏览器下载帧
+      // 0) 优先使用浏览器下载帧（零 token）
       const local = await findLocalCapture(localDir, fileKey)
+      let localError: string | null = null
       if (local) {
         try {
-          const dec = decodeFrameAndBuildReport(local.dataPath, fileKey, nodeId, outDir, '浏览器下载帧（本地文件）')
-          const lines = [
+          const dec = decodeFrameAndBuildReport(local.dataPath, fileKey, nodeId, outDir, '浏览器下载帧（本地文件）', local.schemaPath)
+          return [
             `✅ 已通过浏览器下载文件读取 Figma 节点：${nodeId}`,
-            `- 数据来源：浏览器下载帧（${local.dataPath}）`,
-            `- 消息类型：${dec.messageType}，子树节点数：${dec.nodeCount}`,
-            `- 报告：${dec.mdPath}`,
-            `- JSON：${dec.jsonPath}`,
+            ...localCaptureSummary(local.dataPath, dec),
+            ...(dec.truncated ? ['- 注意：捕获帧尾部被截断，已按解出的节点生成报告'] : []),
             ...((args.screenshot ?? true) ? ['- 视口截图：本地文件模式不提供截图；如需截图请用连接捕获模式'] : []),
             '',
             '--- 报告摘要 ---',
             '',
             await readFile(dec.mdPath, 'utf8'),
-          ]
-          return lines.join('\n')
-        } catch {
-          // 下载帧缺失/无法解码时回退到连接捕获模式
+          ].join('\n')
+        } catch (err) {
+          localError = err instanceof Error ? err.message : String(err)
+          // 下载帧无法解码时回退到连接捕获模式
         }
       }
 
@@ -498,13 +513,20 @@ export function apply(ctx: Context, config: Config = {}): void {
         screenshot: args.screenshot ?? true,
         browserHarnessPath: args.browser_harness_path || config.browserHarnessPath || undefined,
       })
-      const dec = decodeFrameAndBuildReport(cap.dataPath, fileKey, nodeId, outDir, '浏览器会话捕获（CDP）')
+      let dec: ReturnType<typeof decodeFrameAndBuildReport>
+      try {
+        dec = decodeFrameAndBuildReport(cap.dataPath, fileKey, nodeId, outDir, '浏览器会话捕获（CDP）', cap.schemaPath)
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err)
+        throw new Error(`${reason}${localError ? `\n本地下载帧解码同样失败：${localError}` : ''}`)
+      }
       const lines = [
         `✅ 已通过 Figma WS（零 REST API）读取节点：${nodeId}`,
         `- 数据来源：浏览器会话 Kiwi 二进制帧（browser-harness/CDP）`,
         `- 消息类型：${dec.messageType}，子树节点数：${dec.nodeCount}`,
         `- 报告：${dec.mdPath}`,
         `- JSON：${dec.jsonPath}`,
+        ...(dec.truncated ? ['- 注意：捕获帧尾部被截断，已按解出的节点生成报告'] : []),
         ...(cap.screenshotPath ? [`- 视口截图：${cap.screenshotPath}`] : []),
         '',
         '--- 报告摘要 ---',

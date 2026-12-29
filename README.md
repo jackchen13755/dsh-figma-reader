@@ -137,8 +137,9 @@ figma_read_node_ws file_key=Zh9LpkjKgNrwuBITsD5d6g node_id=8049:4704 screenshot=
 - 命中浏览器下载帧时**不提供视口截图**；需要截图请显式调用连接捕获模式（或临时把 `local_capture_dir` 指向无下载帧的目录）；
 - 回退连接捕获时每次调用会**新开一个 Figma 标签页**（约 20 秒），完成后不自动关闭；
 - 截图是编辑器**视口截图**，不是按节点裁切的干净导出（干净导出仍需 REST `/v1/images`）；
-- 解码器由一次捕获的 schema 生成，已验证跨会话稳定；若未来 Figma 协议变更导致解码失败，
-  可联系维护者重新生成 `vendor/figma-kiwi/figma_decoder.js`。
+- **解码容错**：浏览器扩展落盘的数据帧常被截断（zstd 尾包不完整），解码器会保留已成功解出的字节并照常生成报告（报告里会标注「捕获帧尾部被截断」）；带 `fig-wire` 头的 schema 帧也会被自动识别；
+- **schema 驱动**：优先用捕获目录里同一批的 schema 帧（`last_capture.json` 的 `schemaFile` 或最新 `frame_0000_recv_*.bin`）现场编译解码器，Figma 协议升级导致预编译 `vendor/figma-kiwi/figma_decoder.js` 过期时也能解码；找不到 schema 才回退预编译 decoder；
+- 浏览器下载帧解码失败且未配置 `FIGMA_TOKEN` 时，`figma_read_node` 会直接抛出真实解码错误（不再误报“缺少 Figma token”）。
 
 ## 环境变量
 
