@@ -71,9 +71,14 @@ function localCaptureSummary(
   ]
 }
 
+/** Figma URL 的 node-id 用短横线分隔（3387-3411），Kiwi guid 用冒号（3387:3411）；统一归一化成冒号。 */
+function normalizeNodeId(nodeId: string): string {
+  return nodeId.trim().replace(/-(\d+)$/i, (_s, d: string) => ':' + d)
+}
+
 /** 从 Figma URL 或直接参数中解析 fileKey 与 nodeId。 */
 function resolveTarget(url?: string, fileKey?: string, nodeId?: string): { fileKey: string; nodeId: string } {
-  if (fileKey && nodeId) return { fileKey, nodeId }
+  if (fileKey && nodeId) return { fileKey, nodeId: normalizeNodeId(nodeId) }
   if (!url) throw new Error('需要提供 Figma URL（fileKey+nodeId）或直接传 file_key + node_id')
   const m = /figma\.com\/(?:design|file|proto)\/([^/?#]+)/i.exec(url)
   if (!m) throw new Error(`无法从 URL 解析 file key: ${url}`)
@@ -81,7 +86,7 @@ function resolveTarget(url?: string, fileKey?: string, nodeId?: string): { fileK
   const nm = /[?&]node-id=([^&#]+)/i.exec(url) || /[?&]ids=([^&#]+)/i.exec(url)
   let node = nodeId || (nm ? decodeURIComponent(nm[1]) : '')
   if (!node) throw new Error('URL 缺少 node-id，请直接传 node_id')
-  node = node.replace(/-(\d+)$/i, (_s, d: string) => ':' + d)
+  node = normalizeNodeId(node)
   return { fileKey: key, nodeId: node }
 }
 
